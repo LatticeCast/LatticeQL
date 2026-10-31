@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import json
+import re
+
 from dataclasses import dataclass
 
 from .ast import (
@@ -51,6 +54,15 @@ def _sql_literal(value: str) -> str:
     value or a parameter.
     """
     return "'" + value.replace("'", "''") + "'"
+
+
+def _sql_identifier(value: str) -> str:
+    """Quote arbitrary LQL output names before using them as SQL identifiers."""
+    if not value:
+        raise CodegenError("SQL output alias cannot be empty")
+    if re.fullmatch(r"[a-z_][a-z0-9_]*", value):
+        return value
+    return '"' + value.replace('"', '""') + '"'
 
 
 class Codegen:
@@ -114,13 +126,13 @@ class Codegen:
         if group_by is not None:
             for alias, sql, is_field in self._dim_exprs(group_by):
                 spaces = "  " if is_field else " "
-                select_parts.append(f"{sql}{spaces}AS {alias}")
+                select_parts.append(f"{sql}{spaces}AS {_sql_identifier(alias)}")
                 self._alias_sql[alias] = sql
         if aggregate is not None:
             if isinstance(aggregate.measures, dict):
                 for name, agg in aggregate.measures.items():
                     agg_sql = self._agg_sql(agg)
-                    select_parts.append(f"{agg_sql} AS {name}")
+                    select_parts.append(f"{agg_sql} AS {_sql_identifier(name)}")
                     self._alias_sql[name] = agg_sql
             else:
                 agg_sql = self._agg_sql(aggregate.measures)
@@ -166,7 +178,7 @@ class Codegen:
 
         # GROUP BY
         if group_by is not None:
-            aliases = [alias for alias, _, _ in self._dim_exprs(group_by)]
+            aliases = [_sql_identifier(alias) for alias, _, _ in self._dim_exprs(group_by)]
             parts.append("GROUP BY " + ", ".join(aliases))
 
         # post-aggregate filters → HAVING
@@ -243,19 +255,28 @@ class Codegen:
 
     def _where_sql(self, expr: object) -> str:
         if isinstance(expr, GinContainment):
-            body = ",".join(f'"{cid}":"{val}"' for cid, val in expr.pairs)
-            return f"row_data @> '{{{body}}}'::jsonb"
+            # A JSONB object cannot represent conflicting checks on one key.
+            # Keep those as separate containment predicates.
+            ids = [cid for cid, _ in expr.pairs]
+            if len(ids) != len(set(ids)):
+                checks = [
+                    f"row_data @> {_sql_literal(json.dumps({cid: val}, ensure_ascii=False, separators=(',', ':')))}::jsonb"
+                    for cid, val in expr.pairs
+                ]
+                return "(" + " AND ".join(checks) + ")"
+            body = json.dumps(dict(expr.pairs), ensure_ascii=False, separators=(",", ":"))
+            return f"row_data @> {_sql_literal(body)}::jsonb"
         if isinstance(expr, BinOp):
             if expr.op == "==" and isinstance(expr.left, FieldAccess):
                 if isinstance(expr.right, ParamExpr):
-                    cid = expr.left.field
+                    cid = _sql_literal(expr.left.field)
                     param_sql = self._expr_sql(expr.right)
-                    return f"(row_data->>'{cid}' ) = ({param_sql})"
+                    return f"(row_data->>{cid} ) = ({param_sql})"
             if expr.op == "!=" and isinstance(expr.left, FieldAccess):
                 if isinstance(expr.right, Literal) and isinstance(expr.right.value, str):
-                    cid = expr.left.field
-                    val = expr.right.value.replace("'", "''")
-                    return f"(row_data->>'{cid}' ) != ('{val}')"
+                    cid = _sql_literal(expr.left.field)
+                    val = _sql_literal(expr.right.value)
+                    return f"(row_data->>{cid} ) != ({val})"
             if expr.op == "&&":
                 return f"({self._where_sql(expr.left)} AND {self._where_sql(expr.right)})"
             if expr.op == "||":
@@ -266,14 +287,9 @@ class Codegen:
         if isinstance(expr, UnaryOp) and expr.op == "!":
             return f"NOT ({self._where_sql(expr.operand)})"
         if isinstance(expr, InExpr) and isinstance(expr.expr, FieldAccess):
-            cid = expr.expr.field
-            items_sql = ", ".join(
-                f"'{item.value}'"
-                if isinstance(item, Literal) and isinstance(item.value, str)
-                else self._expr_sql(item)
-                for item in expr.items
-            )
-            return f"row_data->>'{cid}'  IN ({items_sql})"
+            cid = _sql_literal(expr.expr.field)
+            items_sql = ", ".join(self._expr_sql(item) for item in expr.items)
+            return f"row_data->>{cid}  IN ({items_sql})"
         return self._expr_sql(expr)
 
     # ------------------------------------------------------------------
@@ -284,7 +300,7 @@ class Codegen:
         if isinstance(expr, FieldAccess):
             if expr.field in self._virtual_cols:
                 return self._expr_sql(self._virtual_cols[expr.field])
-            return f"row_data->>'{expr.field}'"
+            return f"row_data->>{_sql_literal(expr.field)}"
         if isinstance(expr, ParamExpr):
             if expr.name not in self._param_names:
                 self._param_names.append(expr.name)
@@ -298,7 +314,7 @@ class Codegen:
                 return "TRUE" if v else "FALSE"
             if isinstance(v, (int, float)):
                 return str(v)
-            return f"'{str(v).replace(chr(39), chr(39) * 2)}'"
+            return _sql_literal(str(v))
         if isinstance(expr, BinOp):
             op = self._sql_op(expr.op)
             return f"({self._expr_sql(expr.left)} {op} {self._expr_sql(expr.right)})"
@@ -323,7 +339,7 @@ class Codegen:
             # not ISO timestamp strings. Convert milliseconds to a timestamptz
             # before choosing a UTC calendar bucket.
             return (
-                f"date_trunc('{unit}', "
+                f"date_trunc({_sql_literal(unit)}, "
                 f"to_timestamp(({inner})::double precision / 1000.0) AT TIME ZONE 'UTC')"
             )
         raise CodegenError(f"Cannot pipe into {expr.right!r}")
@@ -386,7 +402,7 @@ class Codegen:
     def _sort_key_sql(self, key: SortKey) -> str:
         # sort_asc/sort_desc pass a Literal string alias — output unquoted
         if isinstance(key.expr, Literal) and isinstance(key.expr.value, str):
-            sql = str(key.expr.value)
+            sql = _sql_identifier(str(key.expr.value))
         else:
             sql = self._expr_sql(key.expr)
         return f"{sql} DESC" if key.desc else f"{sql} ASC"

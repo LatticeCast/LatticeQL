@@ -138,8 +138,11 @@ class Parser:
         return WithColumnStage(name=col_name, lambda_=lam)
 
     def _parse_table_stage(self) -> TableStage:
-        name = self._expect(TT.STRING).value
-        return TableStage(name=str(name))
+        token = self._peek()
+        if token.kind not in (TT.STRING, TT.IDENT):
+            raise ParseError(f"Expected table name at pos {token.pos}")
+        self._advance()
+        return TableStage(name=str(token.value))
 
     def _parse_filter_stage(self) -> FilterStage:
         lam = self._parse_lambda()

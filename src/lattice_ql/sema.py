@@ -147,7 +147,7 @@ class Sema:
             and isinstance(expr.right, Literal)
             and isinstance(expr.right.value, str)
         ):
-            return (expr.left.field, expr.right.value.replace("'", "''"))
+            return (expr.left.field, expr.right.value)
         return None
 
     def _rebuild_and(self, pairs: list[tuple[str, str]], others: list[object]) -> object:
