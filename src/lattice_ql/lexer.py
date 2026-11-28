@@ -55,7 +55,7 @@ _PATTERNS: list[tuple[str, TT | None]] = [
     (r"\s+", None),
     (r"//[^\n]*", None),
     (r'"(?:[^"\\]|\\.)*"', TT.STRING),
-    (r"\d+(?:\.\d+)?", TT.NUMBER),
+    (r"-?\d+(?:\.\d+)?", TT.NUMBER),
     (r"->", TT.ARROW),
     (r"==", TT.EQ),
     (r"!=", TT.NEQ),

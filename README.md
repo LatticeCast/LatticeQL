@@ -524,6 +524,15 @@ AND row_data @> '{"<tags>":["urgent","frontend"]}'::jsonb
 
 Both tags merged into one `@>` — single GIN lookup.
 
+`in` with a column on its right needs a `strings` column and a string value; a
+checkbox stored as `strings` is `"T" in r.done`. Comparing a `strings` column
+with one string (`==`, `!=`, `in @[...]`) is an error: it compares the whole
+array with the string and could never match.
+
+On an `int` or `double` column `==` compiles to number containment
+(`row_data @> '{"<qty>":2}'`), and `!=`, `in @[...]`, `sort` and `group_by`
+read the cell as a number, not as text.
+
 ### 10.4 Range filters (numbers and UTC dates)
 
 ```latticeql

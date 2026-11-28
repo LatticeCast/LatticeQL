@@ -8,6 +8,7 @@ from .ast import (
     FilterStage,
     FuncCall,
     GroupByStage,
+    HasExpr,
     HavingStage,
     InExpr,
     Lambda,
@@ -298,6 +299,11 @@ class Parser:
             return BinOp(op, left, self._parse_pipe_expr())
         if t.kind == TT.IDENT and t.value == "in":
             self._advance()
+            if self._peek().kind != TT.AT:
+                right = self._parse_pipe_expr()
+                if not isinstance(right, FieldAccess):
+                    raise ParseError(f"'in' needs @[...] or a column at pos {t.pos}")
+                return HasExpr(value=left, field=right)
             self._expect(TT.AT)
             self._expect(TT.LBRACKET)
             items = []

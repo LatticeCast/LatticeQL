@@ -92,6 +92,14 @@ class InExpr:
 
 
 @dataclass
+class HasExpr:
+    """``"a" in r.tags``: the strings column holds this element."""
+
+    value: Expr
+    field: Expr  # FieldAccess
+
+
+@dataclass
 class MatchExpr:
     subject: Expr
     arms: list[MatchArm]
@@ -161,6 +169,10 @@ class Program:
 
 @dataclass
 class GinContainment:
-    """Multiple (col_id, string_value) pairs merged into one GIN @> containment."""
+    """Multiple (col_id, value) pairs merged into one GIN @> containment.
 
-    pairs: list[tuple[str, str]]
+    The value is whatever JSON the cell must contain: a string, a number, or a
+    one-element list for an element of a strings column.
+    """
+
+    pairs: list[tuple[str, Any]]

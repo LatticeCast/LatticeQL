@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
@@ -37,6 +38,13 @@ DEPRECATED_KINDS: dict[ColumnKind, str] = {
     ColumnKind.datetime: "int",
     ColumnKind.tags: "strings",
 }
+
+
+# Cells of these kinds are JSON numbers. Dates are stored as UTC epoch milliseconds.
+NUMERIC_KINDS = frozenset(
+    {ColumnKind.int, ColumnKind.double, ColumnKind.number, ColumnKind.date, ColumnKind.datetime}
+)
+NUMBER_TEXT = re.compile(r"-?[0-9]+(?:\.[0-9]+)?")
 
 
 def deprecated_replacement(kind: ColumnKind) -> str | None:

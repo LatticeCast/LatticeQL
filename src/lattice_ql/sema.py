@@ -9,7 +9,9 @@ from .ast import (
     FuncCall,
     GinContainment,
     GroupByStage,
+    HasExpr,
     HavingStage,
+    InExpr,
     Lambda,
     Literal,
     PipeExpr,
@@ -19,7 +21,7 @@ from .ast import (
     WithColumnStage,
 )
 from .error import SemaError
-from .schema import ColumnKind, Schema
+from .schema import NUMBER_TEXT, NUMERIC_KINDS, ColumnKind, Schema
 
 _NUMERIC_FUNCS = frozenset({"sum", "avg", "median", "percentile", "stddev", "variance"})
 # int and double are the storage kinds; number is the deprecated name for a double.
@@ -128,34 +130,86 @@ class Sema:
             return BinOp("||", self._gin_flatten(expr.left), self._gin_flatten(expr.right))
         if isinstance(expr, UnaryOp) and expr.op == "!":
             return UnaryOp("!", self._gin_flatten(expr.operand))
+        if isinstance(expr, HasExpr):
+            return GinContainment([self._has_pair(expr)])
+        self._refuse_whole_array_match(expr)
         pair = self._as_gin_pair(expr)
         if pair is not None:
             return GinContainment([pair])
         return expr
 
-    def _collect_gin_pairs(self, expr: object) -> tuple[list[tuple[str, str]], list[object]]:
+    def _kind_of(self, expr: object) -> ColumnKind | None:
+        return self._col_kind.get(expr.field) if isinstance(expr, FieldAccess) else None
+
+    def _has_pair(self, expr: HasExpr) -> tuple[str, list[str]]:
+        kind = self._kind_of(expr.field)
+        if kind not in (ColumnKind.strings, ColumnKind.tags):
+            have = kind.value if kind is not None else "unknown"
+            raise SemaError(f"'value in column' requires a 'strings' column, not {have!r}")
+        value = expr.value
+        if not (isinstance(value, Literal) and isinstance(value.value, str)):
+            raise SemaError("'value in column' requires a string value")
+        return (expr.field.field, [value.value])
+
+    def _refuse_whole_array_match(self, expr: object) -> None:
+        """Comparing an array with one string matches nothing; say so instead."""
+        if isinstance(expr, BinOp) and expr.op in ("==", "!="):
+            operands = ((expr.left, expr.right), (expr.right, expr.left))
+        elif isinstance(expr, InExpr):
+            operands = tuple((expr.expr, item) for item in expr.items)
+        else:
+            return
+        for column, value in operands:
+            if (
+                self._kind_of(column) is ColumnKind.strings
+                and isinstance(value, Literal)
+                and isinstance(value.value, str)
+            ):
+                raise SemaError(
+                    "A 'strings' column holds an array: test an element with \"value\" in r.column"
+                )
+
+    def _collect_gin_pairs(self, expr: object) -> tuple[list[tuple[str, object]], list[object]]:
         """Collect GIN-compatible pairs from an AND-chain without crossing OR boundaries."""
         if isinstance(expr, BinOp) and expr.op == "&&":
             lp, lo = self._collect_gin_pairs(expr.left)
             rp, ro = self._collect_gin_pairs(expr.right)
             return lp + rp, lo + ro
+        if isinstance(expr, HasExpr):
+            return [self._has_pair(expr)], []
+        self._refuse_whole_array_match(expr)
         pair = self._as_gin_pair(expr)
         if pair is not None:
             return [pair], []
         return [], [self._gin_flatten(expr)]
 
-    def _as_gin_pair(self, expr: object) -> tuple[str, str] | None:
-        if (
+    def _as_gin_pair(self, expr: object) -> tuple[str, object] | None:
+        if not (
             isinstance(expr, BinOp)
             and expr.op == "=="
             and isinstance(expr.left, FieldAccess)
             and isinstance(expr.right, Literal)
-            and isinstance(expr.right.value, str)
         ):
-            return (expr.left.field, expr.right.value)
-        return None
+            return None
+        value = expr.right.value
+        if self._kind_of(expr.left) in NUMERIC_KINDS:
+            # A number is stored as a JSON number, so contain a number: "2.5"
+            # written as text means the same value.
+            number = self._as_number(value)
+            return None if number is None else (expr.left.field, number)
+        return (expr.left.field, value) if isinstance(value, str) else None
 
-    def _rebuild_and(self, pairs: list[tuple[str, str]], others: list[object]) -> object:
+    def _as_number(self, value: object) -> int | float | None:
+        if value is None:
+            return None
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            return value
+        text = str(value).strip()
+        if isinstance(value, bool) or not NUMBER_TEXT.fullmatch(text):
+            raise SemaError(f"Cannot compare a number with the non-numeric value {text!r}")
+        return float(text) if "." in text else int(text)
+
+    def _rebuild_and(self, pairs: list[tuple[str, object]], others: list[object]) -> object:
         conditions: list[object] = []
         if pairs:
             conditions.append(GinContainment(pairs))

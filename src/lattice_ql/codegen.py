@@ -29,7 +29,7 @@ from .ast import (
     WithColumnStage,
 )
 from .error import CodegenError
-from .schema import ColumnKind, Schema
+from .schema import NUMBER_TEXT, NUMERIC_KINDS, ColumnKind, Schema
 
 
 @dataclass(frozen=True)
@@ -65,11 +65,6 @@ def _sql_identifier(value: str) -> str:
 
 
 _ORDERING_OPS = frozenset({"<", "<=", ">", ">="})
-# Dates are stored as UTC epoch milliseconds, so they order numerically too.
-_NUMERIC_KINDS = frozenset(
-    {ColumnKind.int, ColumnKind.double, ColumnKind.number, ColumnKind.date, ColumnKind.datetime}
-)
-_NUMBER_TEXT = re.compile(r"-?[0-9]+(?:\.[0-9]+)?")
 
 
 class Codegen:
@@ -213,7 +208,7 @@ class Codegen:
         """Returns (alias, sql, is_raw_field) triples."""
 
         def entry(alias: str, lam: Lambda) -> tuple[str, str, bool]:
-            sql = self._expr_sql(lam.body)
+            sql = self._value_sql(lam.body)
             is_field = isinstance(lam.body, FieldAccess) and (
                 lam.body.field not in self._virtual_cols
             )
@@ -266,16 +261,27 @@ class Codegen:
 
     def _where_sql(self, expr: object) -> str:
         if isinstance(expr, GinContainment):
-            # A JSONB object cannot represent conflicting checks on one key.
-            # Keep those as separate containment predicates.
-            ids = [cid for cid, _ in expr.pairs]
+            # Elements wanted from one strings column are one array. Any other
+            # repeated key cannot be one JSONB object, so those stay separate
+            # containment predicates.
+            pairs: list[tuple[str, object]] = []
+            arrays: dict[str, list] = {}
+            for cid, val in expr.pairs:
+                if not isinstance(val, list):
+                    pairs.append((cid, val))
+                elif cid in arrays:
+                    arrays[cid].extend(val)
+                else:
+                    arrays[cid] = list(val)
+                    pairs.append((cid, arrays[cid]))
+            ids = [cid for cid, _ in pairs]
             if len(ids) != len(set(ids)):
                 checks = [
                     f"row_data @> {_sql_literal(json.dumps({cid: val}, ensure_ascii=False, separators=(',', ':')))}::jsonb"
-                    for cid, val in expr.pairs
+                    for cid, val in pairs
                 ]
                 return "(" + " AND ".join(checks) + ")"
-            body = json.dumps(dict(expr.pairs), ensure_ascii=False, separators=(",", ":"))
+            body = json.dumps(dict(pairs), ensure_ascii=False, separators=(",", ":"))
             return f"row_data @> {_sql_literal(body)}::jsonb"
         if isinstance(expr, BinOp):
             if expr.op == "==" and isinstance(expr.left, FieldAccess):
@@ -283,6 +289,10 @@ class Codegen:
                     cid = _sql_literal(expr.left.field)
                     param_sql = self._expr_sql(expr.right)
                     return f"(row_data->>{cid} ) = ({param_sql})"
+            if expr.op in ("==", "!=") and (
+                self._is_numeric_column(expr.left) or self._is_numeric_column(expr.right)
+            ):
+                return self._numeric_comparison_sql(expr)
             if expr.op == "!=" and isinstance(expr.left, FieldAccess):
                 if isinstance(expr.right, Literal) and isinstance(expr.right.value, str):
                     cid = _sql_literal(expr.left.field)
@@ -300,6 +310,9 @@ class Codegen:
         if isinstance(expr, UnaryOp) and expr.op == "!":
             return f"NOT ({self._where_sql(expr.operand)})"
         if isinstance(expr, InExpr) and isinstance(expr.expr, FieldAccess):
+            if self._is_numeric_column(expr.expr):
+                items = ", ".join(self._numeric_operand(item) for item in expr.items)
+                return f"{self._numeric_operand(expr.expr)} IN ({items})"
             cid = _sql_literal(expr.expr.field)
             items_sql = ", ".join(self._expr_sql(item) for item in expr.items)
             return f"row_data->>{cid}  IN ({items_sql})"
@@ -412,10 +425,22 @@ class Codegen:
     # Ordering comparisons (<, <=, >, >=)
     # ------------------------------------------------------------------
 
+    def _is_numeric_column(self, expr: object) -> bool:
+        return (
+            isinstance(expr, FieldAccess)
+            and expr.field not in self._virtual_cols
+            and self._col_kind.get(expr.field) in NUMERIC_KINDS
+        )
+
+    def _value_sql(self, expr: object) -> str:
+        """A column as a value to group or sort by: numbers as numbers, not text."""
+        if self._is_numeric_column(expr):
+            return self._numeric_operand(expr)
+        return self._expr_sql(expr)
+
     def _is_numeric_operand(self, expr: object) -> bool:
         if isinstance(expr, FieldAccess):
-            kind = self._col_kind.get(expr.field)
-            return expr.field not in self._virtual_cols and kind in _NUMERIC_KINDS
+            return self._is_numeric_column(expr)
         if not isinstance(expr, Literal):
             return False
         return isinstance(expr.value, (int, float)) and not isinstance(expr.value, bool)
@@ -426,10 +451,14 @@ class Codegen:
         Cells are read with ``->>`` as text, and ``'3' < '10'`` is false as text.
         ``row_data->>col < 10`` is a type error, which used to surface as a 500.
         """
-        op = self._sql_op(expr.op)
         if self._is_numeric_operand(expr.left) or self._is_numeric_operand(expr.right):
-            return f"{self._numeric_operand(expr.left)} {op} {self._numeric_operand(expr.right)}"
+            return self._numeric_comparison_sql(expr)
+        op = self._sql_op(expr.op)
         return f"{self._expr_sql(expr.left)} {op} {self._expr_sql(expr.right)}"
+
+    def _numeric_comparison_sql(self, expr: BinOp) -> str:
+        op = self._sql_op(expr.op)
+        return f"{self._numeric_operand(expr.left)} {op} {self._numeric_operand(expr.right)}"
 
     def _numeric_operand(self, expr: object) -> str:
         if isinstance(expr, Literal):
@@ -441,7 +470,7 @@ class Codegen:
             if isinstance(v, (int, float)):
                 return str(v)
             text = str(v).strip()
-            if not _NUMBER_TEXT.fullmatch(text):
+            if not NUMBER_TEXT.fullmatch(text):
                 raise CodegenError(f"Cannot compare a number with the non-numeric value {text!r}")
             return str(text)
         if isinstance(expr, ParamExpr):
@@ -462,7 +491,7 @@ class Codegen:
         if isinstance(key.expr, Literal) and isinstance(key.expr.value, str):
             sql = _sql_identifier(str(key.expr.value))
         else:
-            sql = self._expr_sql(key.expr)
+            sql = self._value_sql(key.expr)
         return f"{sql} DESC" if key.desc else f"{sql} ASC"
 
     def _sql_op(self, op: str) -> str:

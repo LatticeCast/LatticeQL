@@ -4,6 +4,18 @@ All notable changes to LatticeQL (Python) are documented here.
 
 ---
 
+### v0.6.6 — 2026-11-28 — filters, sorting and grouping on number and strings columns
+
+- Fixed: `==`, `!=` and `in @[...]` on `int` and `double` columns failed in
+  PostgreSQL (text compared with a number). `==` with numeric text (`"2.5"`)
+  matched nothing.
+- Fixed: `sort` and `group_by` on a number column ordered it as text.
+- Negative number literals (`-1`, `-0.5`) are accepted.
+- `"value" in r.column` on a `strings` column, as documented in README 10.2,
+  is implemented.
+- `==`, `!=` and `in @[...]` between a `strings` column and a string are now an
+  error; they returned wrong results without saying so.
+
 ### v0.6.5 — 2026-11-28 — int, double and strings kinds
 
 - New storage kind `strings`: an array of strings, which a client may read as

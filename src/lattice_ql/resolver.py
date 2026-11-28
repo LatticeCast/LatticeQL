@@ -8,6 +8,7 @@ from .ast import (
     FilterStage,
     FuncCall,
     GroupByStage,
+    HasExpr,
     HavingStage,
     InExpr,
     Lambda,
@@ -115,6 +116,8 @@ class Resolver:
             return UnaryOp(expr.op, self._expr(expr.operand))
         if isinstance(expr, InExpr):
             return InExpr(self._expr(expr.expr), [self._expr(i) for i in expr.items])
+        if isinstance(expr, HasExpr):
+            return HasExpr(self._expr(expr.value), self._expr(expr.field))
         if isinstance(expr, MatchExpr):
             arms = [
                 MatchArm(
