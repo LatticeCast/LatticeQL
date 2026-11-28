@@ -30,7 +30,7 @@ from .ast import (
     WithColumnStage,
 )
 from .error import CodegenError
-from .schema import Schema
+from .schema import ColumnKind, Schema
 
 
 @dataclass(frozen=True)
@@ -65,6 +65,12 @@ def _sql_identifier(value: str) -> str:
     return '"' + value.replace('"', '""') + '"'
 
 
+_ORDERING_OPS = frozenset({"<", "<=", ">", ">="})
+# Dates are stored as UTC epoch milliseconds, so they order numerically too.
+_NUMERIC_KINDS = frozenset({ColumnKind.number, ColumnKind.date, ColumnKind.datetime})
+_NUMBER_TEXT = re.compile(r"-?[0-9]+(?:\.[0-9]+)?")
+
+
 class Codegen:
     def __init__(self, schema: Schema) -> None:
         self._schema = schema
@@ -74,6 +80,9 @@ class Codegen:
         # alias in PostgreSQL, so an LQL `g.measure` / `g.dim_0` reference is
         # rewritten to the expression behind it.
         self._alias_sql: dict[str, str] = {}
+        # Column id -> kind for the current table, so ordering comparisons can
+        # tell a numeric column from a text one.
+        self._col_kind: dict[str, ColumnKind] = {}
 
     def generate(self, query: Query) -> str:
         self._alias_sql = {}
@@ -118,6 +127,7 @@ class Codegen:
             # The resolver rejects an unknown table before codegen runs, so
             # this is a guard against a caller wiring the stages by hand.
             raise CodegenError(f"Unknown table: {table_name!r}")
+        self._col_kind = {col.id: col.kind for col in table_meta.columns.values()}
         parts: list[str] = []
 
         # SELECT — raw-field dims get 2 spaces before AS, expression dims get 1;
@@ -281,6 +291,8 @@ class Codegen:
                 return f"({self._where_sql(expr.left)} AND {self._where_sql(expr.right)})"
             if expr.op == "||":
                 return f"({self._where_sql(expr.left)} OR {self._where_sql(expr.right)})"
+            if expr.op in _ORDERING_OPS:
+                return self._ordering_sql(expr)
             return (
                 f"{self._expr_sql(expr.left)} {self._sql_op(expr.op)} {self._expr_sql(expr.right)}"
             )
@@ -316,6 +328,8 @@ class Codegen:
                 return str(v)
             return _sql_literal(str(v))
         if isinstance(expr, BinOp):
+            if expr.op in _ORDERING_OPS:
+                return f"({self._ordering_sql(expr)})"
             op = self._sql_op(expr.op)
             return f"({self._expr_sql(expr.left)} {op} {self._expr_sql(expr.right)})"
         if isinstance(expr, UnaryOp):
@@ -392,6 +406,46 @@ class Codegen:
             p = self._expr_sql(agg.args[1])
             return f"PERCENTILE_CONT({p}) WITHIN GROUP (ORDER BY {col}){filter_clause}"
         raise CodegenError(f"Unknown aggregate: {agg.func!r}")
+
+    # ------------------------------------------------------------------
+    # Ordering comparisons (<, <=, >, >=)
+    # ------------------------------------------------------------------
+
+    def _is_numeric_operand(self, expr: object) -> bool:
+        if isinstance(expr, FieldAccess):
+            return expr.field not in self._virtual_cols and self._col_kind.get(expr.field) in _NUMERIC_KINDS
+        return isinstance(expr, Literal) and isinstance(expr.value, (int, float)) and not isinstance(expr.value, bool)
+
+    def _ordering_sql(self, expr: BinOp) -> str:
+        """A comparison touching a number (or epoch-ms date) is numeric on both sides.
+
+        Cells are read with ``->>`` as text, and ``'3' < '10'`` is false as text.
+        ``row_data->>col < 10`` is a type error, which used to surface as a 500.
+        """
+        op = self._sql_op(expr.op)
+        if self._is_numeric_operand(expr.left) or self._is_numeric_operand(expr.right):
+            return f"{self._numeric_operand(expr.left)} {op} {self._numeric_operand(expr.right)}"
+        return f"{self._expr_sql(expr.left)} {op} {self._expr_sql(expr.right)}"
+
+    def _numeric_operand(self, expr: object) -> str:
+        if isinstance(expr, Literal):
+            v = expr.value
+            if v is None:
+                return "NULL"
+            if isinstance(v, bool):
+                raise CodegenError("Cannot compare a number with a boolean")
+            if isinstance(v, (int, float)):
+                return str(v)
+            text = str(v).strip()
+            if not _NUMBER_TEXT.fullmatch(text):
+                raise CodegenError(f"Cannot compare a number with the non-numeric value {text!r}")
+            return str(text)
+        if isinstance(expr, ParamExpr):
+            return f"CAST({self._expr_sql(expr)} AS numeric)"
+        # A cell can hold anything the user typed (an empty string, "abc").
+        # Reading it as numeric must give NULL for those, not an error.
+        cell = f"({self._expr_sql(expr)})::text"
+        return f"(CASE WHEN {cell} ~ '^-?[0-9]+([.][0-9]+)?$' THEN {cell}::numeric END)"
 
     def _numeric(self, expr: object) -> str:
         sql = self._expr_sql(expr)

@@ -4,6 +4,19 @@ All notable changes to LatticeQL (Python) are documented here.
 
 ---
 
+### v0.6.3 — 2026-11-28 — ordering comparisons on number columns are numeric
+
+- `<`, `<=`, `>`, `>=` used to compare the cell text (`row_data->>col`), so
+  `3 < 10` was false and `r.n < 10` was a Postgres type error (a 500 in the
+  host). When either side is a `number`, `date` or `datetime` column or a
+  numeric literal, both sides are now read as `numeric`.
+- A cell that is empty, missing or not a number reads as NULL, so it never
+  matches and never raises. A quoted numeric literal (`"10"`) is accepted; a
+  non-numeric one (`"abc"`) is a `CodegenError` at compile time.
+- Text-against-text comparisons are unchanged. `==` and `!=` are unchanged.
+- The cast is a guarded `CASE`, not a bare `::numeric`, so a per-column btree on
+  `(row_data->>col)::numeric` is not used for these comparisons yet.
+
 ### v0.6.1 — 2026-10-24 — row lists can sort by a row timestamp
 
 - The source subquery now selects `created_at` and `updated_at` alongside

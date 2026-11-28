@@ -730,3 +730,70 @@ def test_multi_select_aligned_with_commas():
     assert lines[1].endswith(",")
     # last select line does NOT end with ","
     assert not lines[2].endswith(",")
+
+
+# ---------------------------------------------------------------------------
+# Ordering comparisons on number columns are numeric, never text
+# ---------------------------------------------------------------------------
+
+_NUM_SCHEMA = Schema.from_dict(
+    {
+        "Jobs": {
+            "columns": {
+                "tries": {"id": "col-tries", "type": "number"},
+                "max_tries": {"id": "col-max", "type": "number"},
+                "status": {"id": "col-status", "type": "text"},
+                "due": {"id": "col-due", "type": "date"},
+            }
+        }
+    }
+)
+
+
+def _num_where(body) -> str:
+    q = _q(TableStage("Jobs"), FilterStage(_lam(body)))
+    return Codegen(_NUM_SCHEMA).generate(q)
+
+
+def test_number_column_vs_literal_is_numeric():
+    sql = _num_where(BinOp("<", _fa("col-tries"), Literal(10)))
+    assert "::numeric" in sql
+    assert "row_data->>'col-tries' < 10" not in sql
+    assert sql.rstrip(";").endswith("< 10")
+
+
+def test_number_column_vs_quoted_numeric_literal_is_numeric():
+    sql = _num_where(BinOp("<", _fa("col-tries"), Literal("10")))
+    assert sql.rstrip(";").endswith("< 10")
+    assert "'10'" not in sql
+
+
+def test_number_column_vs_non_numeric_literal_is_a_codegen_error():
+    with pytest.raises(CodegenError):
+        _num_where(BinOp("<", _fa("col-tries"), Literal("abc")))
+
+
+def test_number_column_vs_number_column_casts_both_sides():
+    sql = _num_where(BinOp("<=", _fa("col-tries"), _fa("col-max")))
+    assert sql.count("::numeric") == 2
+
+
+def test_cell_cast_tolerates_empty_and_non_numeric_cells():
+    sql = _num_where(BinOp(">", _fa("col-tries"), Literal(1)))
+    assert "CASE WHEN" in sql and "THEN" in sql and "END" in sql
+
+
+def test_date_column_orders_numerically():
+    sql = _num_where(BinOp(">=", _fa("col-due"), Literal(1700000000000)))
+    assert "::numeric" in sql
+
+
+def test_text_column_comparison_stays_text():
+    sql = _num_where(BinOp("<", _fa("col-status"), Literal("m")))
+    assert "::numeric" not in sql
+    assert "'m'" in sql
+
+
+def test_param_in_ordering_is_cast_to_numeric():
+    sql = _num_where(BinOp("<", _fa("col-tries"), ParamExpr("limit")))
+    assert "CAST($1 AS numeric)" in sql
