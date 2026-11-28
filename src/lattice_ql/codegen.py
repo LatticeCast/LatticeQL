@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import json
 import re
-
 from dataclasses import dataclass
 
 from .ast import (
@@ -67,7 +66,9 @@ def _sql_identifier(value: str) -> str:
 
 _ORDERING_OPS = frozenset({"<", "<=", ">", ">="})
 # Dates are stored as UTC epoch milliseconds, so they order numerically too.
-_NUMERIC_KINDS = frozenset({ColumnKind.number, ColumnKind.date, ColumnKind.datetime})
+_NUMERIC_KINDS = frozenset(
+    {ColumnKind.int, ColumnKind.double, ColumnKind.number, ColumnKind.date, ColumnKind.datetime}
+)
 _NUMBER_TEXT = re.compile(r"-?[0-9]+(?:\.[0-9]+)?")
 
 
@@ -413,8 +414,11 @@ class Codegen:
 
     def _is_numeric_operand(self, expr: object) -> bool:
         if isinstance(expr, FieldAccess):
-            return expr.field not in self._virtual_cols and self._col_kind.get(expr.field) in _NUMERIC_KINDS
-        return isinstance(expr, Literal) and isinstance(expr.value, (int, float)) and not isinstance(expr.value, bool)
+            kind = self._col_kind.get(expr.field)
+            return expr.field not in self._virtual_cols and kind in _NUMERIC_KINDS
+        if not isinstance(expr, Literal):
+            return False
+        return isinstance(expr.value, (int, float)) and not isinstance(expr.value, bool)
 
     def _ordering_sql(self, expr: BinOp) -> str:
         """A comparison touching a number (or epoch-ms date) is numeric on both sides.

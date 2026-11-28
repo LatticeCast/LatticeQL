@@ -797,3 +797,28 @@ def test_text_column_comparison_stays_text():
 def test_param_in_ordering_is_cast_to_numeric():
     sql = _num_where(BinOp("<", _fa("col-tries"), ParamExpr("limit")))
     assert "CAST($1 AS numeric)" in sql
+
+
+# ---------------------------------------------------------------------------
+# The storage kinds int and double order numerically, like the kinds they replace
+# ---------------------------------------------------------------------------
+
+_STORAGE_SCHEMA = Schema.from_dict(
+    {
+        "Jobs": {
+            "columns": {
+                "tries": {"id": "col-tries", "type": "int"},
+                "cost": {"id": "col-cost", "type": "double"},
+            }
+        }
+    }
+)
+
+
+@pytest.mark.parametrize("column", ["col-tries", "col-cost"])
+def test_int_and_double_columns_compare_numerically(column):
+    q = _q(TableStage("Jobs"), FilterStage(_lam(BinOp("<", _fa(column), Literal(10)))))
+    sql = Codegen(_STORAGE_SCHEMA).generate(q)
+    assert "::numeric" in sql
+    assert f"row_data->>'{column}' < 10" not in sql
+    assert sql.rstrip(";").endswith("< 10")

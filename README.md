@@ -1352,13 +1352,14 @@ Reading top-to-bottom: **which table → join? → filter → group → measure 
 | `select` | `@> {x:V}` | — | OR-of-`@>` | — | `?` |
 | `text` | `@> {x:V}` | — | OR-of-`@>` | seq scan / trigram | `?` |
 | `tags` (array) | (use `V in r.x`) | — | (use `V in r.x`) | — | `?` |
+| `int`, `double` | `@> {x:V}` exact / `(::numeric)=V` | numeric (cell read as `numeric`; empty / non-numeric → NULL) | `(::numeric) IN (...)` | — | `?` |
 | `number` | `@> {x:V}` exact / `(::numeric)=V` | numeric (cell read as `numeric`; empty / non-numeric → NULL) | `(::numeric) IN (...)` | — | `?` |
 | `date` (UTC epoch ms) | `@> {x:V}` | numeric on the epoch value | — | — | `?` |
 | `bool` | `@> {x:V}` | — | — | — | `?` |
 | `url` | `@> {x:V}` | — | — | seq scan | `?` |
 | `doc` | (not queryable — content lives in MinIO) | — | — | — | — |
 
-**Deprecated kinds.** `select`, `bool` and `url` are only a way to read a stored string, so they are deprecated in favour of `text` plus a display hint kept by the host (`lattice_ql.schema.DEPRECATED_KINDS`, `deprecated_replacement()`). They compile exactly as before. `number`, `date` and `datetime` are on the same path (integer or double storage plus a display hint) but have no replacement kind yet.
+**Storage kinds and deprecated kinds.** The storage kinds are `text`, `int`, `double`, `strings` (an array of strings) and `doc`. Every other kind is only a way to read one of those and is deprecated: `select` and `url` in favour of `text`; `number` in favour of `double`; `date` and `datetime` in favour of `int`; `tags` and `bool` in favour of `strings` (`lattice_ql.schema.DEPRECATED_KINDS`, `deprecated_replacement()`). They compile exactly as before. How a column is read (a date, a link, a checkbox, a select) is the client's business, not the schema's: `bucket()` accepts any `int` column and treats it as epoch milliseconds because the query says so.
 
 **Rule:** when the value is a JSON literal (string / number / bool / null), prefer `@>` containment to hit the GIN index. Only fall back to `->>` + cast when range comparison or arithmetic is required.
 

@@ -127,7 +127,14 @@ def test_cli_bad_schema_file() -> None:
 def test_deprecated_kinds_name_their_replacement():
     from lattice_ql.schema import ColumnKind, deprecated_replacement
 
-    for kind in (ColumnKind.select, ColumnKind.bool, ColumnKind.url):
+    for kind in (ColumnKind.select, ColumnKind.url):
         assert deprecated_replacement(kind) == "text"
-    for kind in (ColumnKind.text, ColumnKind.number, ColumnKind.date, ColumnKind.tags, ColumnKind.doc):
+    for kind in (ColumnKind.bool, ColumnKind.tags):
+        assert deprecated_replacement(kind) == "strings"
+    assert deprecated_replacement(ColumnKind.number) == "double"
+    for kind in (ColumnKind.date, ColumnKind.datetime):
+        assert deprecated_replacement(kind) == "int"
+    # The storage kinds are the ones left standing.
+    storage = (ColumnKind.text, ColumnKind.int, ColumnKind.double, ColumnKind.strings, ColumnKind.doc)
+    for kind in storage:
         assert deprecated_replacement(kind) is None

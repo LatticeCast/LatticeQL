@@ -299,7 +299,7 @@ def test_sum_on_select_column_raises() -> None:
         TableStage(name="Tasks"),
         AggregateStage(measures=AggExpr(func="sum", args=[_fa("col-status")])),
     )
-    with pytest.raises(SemaError, match="number"):
+    with pytest.raises(SemaError, match="int. or .double"):
         _sema(q)
 
 
@@ -309,7 +309,7 @@ def test_avg_on_text_column_raises() -> None:
         TableStage(name="Tasks"),
         AggregateStage(measures=AggExpr(func="avg", args=[_fa("col-sprint")])),
     )
-    with pytest.raises(SemaError, match="number"):
+    with pytest.raises(SemaError, match="int. or .double"):
         _sema(q)
 
 
@@ -319,7 +319,7 @@ def test_median_on_date_raises() -> None:
         TableStage(name="Tasks"),
         AggregateStage(measures=AggExpr(func="median", args=[_fa("col-created-at")])),
     )
-    with pytest.raises(SemaError, match="number"):
+    with pytest.raises(SemaError, match="int. or .double"):
         _sema(q)
 
 
@@ -334,7 +334,7 @@ def test_sum_if_on_select_raises() -> None:
         TableStage(name="Tasks"),
         AggregateStage(measures={"x": agg}),
     )
-    with pytest.raises(SemaError, match="number"):
+    with pytest.raises(SemaError, match="int. or .double"):
         _sema(q)
 
 
@@ -390,7 +390,7 @@ def test_bucket_on_datetime_column_ok() -> None:
 
 
 def test_bucket_on_text_column_raises() -> None:
-    """bucket on text column → SemaError mentioning 'date'."""
+    """bucket on text column → SemaError: only an int holds epoch milliseconds."""
     pipe = PipeExpr(
         left=_fa("col-sprint"),
         right=FuncCall(name="bucket", args=[Literal("month")]),
@@ -400,7 +400,7 @@ def test_bucket_on_text_column_raises() -> None:
         GroupByStage(dims=[_lam(pipe)]),
         AggregateStage(measures=AggExpr(func="count", args=[])),
     )
-    with pytest.raises(SemaError, match="date"):
+    with pytest.raises(SemaError, match="epoch milliseconds"):
         _sema(q)
 
 
@@ -415,7 +415,7 @@ def test_bucket_on_select_column_raises() -> None:
         GroupByStage(dims=[_lam(pipe)]),
         AggregateStage(measures=AggExpr(func="count", args=[])),
     )
-    with pytest.raises(SemaError, match="date"):
+    with pytest.raises(SemaError, match="epoch milliseconds"):
         _sema(q)
 
 
@@ -444,7 +444,7 @@ def test_bucket_in_with_column_text_raises() -> None:
         WithColumnStage(name="week", lambda_=_lam(pipe)),
         AggregateStage(measures=AggExpr(func="count", args=[])),
     )
-    with pytest.raises(SemaError, match="date"):
+    with pytest.raises(SemaError, match="epoch milliseconds"):
         _sema(q)
 
 
@@ -473,3 +473,56 @@ def test_having_with_aggregate_ok() -> None:
         HavingStage(lambda_=_lam(BinOp(">", _fa("measure"), Literal(5)))),
     )
     _sema(q)  # must not raise
+
+
+# ---------------------------------------------------------------------------
+# Storage kinds — int and double
+# ---------------------------------------------------------------------------
+
+STORAGE_SCHEMA = {
+    "Jobs": {
+        "columns": {
+            "tries": {"id": "col-tries", "type": "int"},
+            "cost": {"id": "col-cost", "type": "double"},
+            "started": {"id": "col-started", "type": "int"},
+            "label": {"id": "col-label", "type": "text"},
+        },
+    },
+}
+
+
+def _storage_sema(query: Query) -> Query:
+    return Sema(Schema.from_dict(STORAGE_SCHEMA)).transform(query)
+
+
+@pytest.mark.parametrize("column", ["col-tries", "col-cost"])
+def test_sum_on_int_and_double_ok(column: str) -> None:
+    """sum takes either storage number kind."""
+    q = _query(
+        TableStage(name="Jobs"),
+        AggregateStage(measures=AggExpr(func="sum", args=[_fa(column)])),
+    )
+    _storage_sema(q)  # must not raise
+
+
+def test_bucket_on_int_column_ok() -> None:
+    """An int may hold epoch milliseconds; the query decides to read it as a time."""
+    pipe = PipeExpr(left=_fa("col-started"), right=FuncCall(name="bucket", args=[Literal("day")]))
+    q = _query(
+        TableStage(name="Jobs"),
+        GroupByStage(dims=[_lam(pipe)]),
+        AggregateStage(measures=AggExpr(func="count", args=[])),
+    )
+    _storage_sema(q)  # must not raise
+
+
+def test_bucket_on_double_column_raises() -> None:
+    """A double is never an instant."""
+    pipe = PipeExpr(left=_fa("col-cost"), right=FuncCall(name="bucket", args=[Literal("day")]))
+    q = _query(
+        TableStage(name="Jobs"),
+        GroupByStage(dims=[_lam(pipe)]),
+        AggregateStage(measures=AggExpr(func="count", args=[])),
+    )
+    with pytest.raises(SemaError, match="epoch milliseconds"):
+        _storage_sema(q)

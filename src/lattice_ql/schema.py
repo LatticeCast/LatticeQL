@@ -12,7 +12,10 @@ from .error import SchemaError
 class ColumnKind(str, Enum):
     select = "select"
     text = "text"
+    strings = "strings"
     tags = "tags"
+    int = "int"
+    double = "double"
     number = "number"
     date = "date"
     datetime = "datetime"
@@ -21,15 +24,18 @@ class ColumnKind(str, Enum):
     doc = "doc"
 
 
-# Kinds that are only a way to read a more basic stored value, and the kind that
-# replaces each. They still compile exactly as before; the host should stop
-# creating new columns of these kinds and read the cell through a display hint
-# instead. `number`, `date` and `datetime` are on the same path (integer or
-# double storage plus a display hint) but have no replacement kind yet.
+# The storage kinds are text, int, double, strings and doc. Every other kind is only
+# a way to read one of those, and maps to the kind that replaces it. They still
+# compile exactly as before; the host should describe its columns by storage kind
+# and leave the reading (a date, a link, a checkbox, a select) to the client.
 DEPRECATED_KINDS: dict[ColumnKind, str] = {
     ColumnKind.select: "text",
-    ColumnKind.bool: "text",
+    ColumnKind.bool: "strings",
     ColumnKind.url: "text",
+    ColumnKind.number: "double",
+    ColumnKind.date: "int",
+    ColumnKind.datetime: "int",
+    ColumnKind.tags: "strings",
 }
 
 

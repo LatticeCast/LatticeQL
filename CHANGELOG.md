@@ -4,6 +4,21 @@ All notable changes to LatticeQL (Python) are documented here.
 
 ---
 
+### v0.6.5 — 2026-11-28 — int, double and strings kinds
+
+- New storage kind `strings`: an array of strings, which a client may read as
+  tags or as a checkbox (T, F). It replaces `tags`, and `bool` too.
+- New storage kinds `int` and `double`. Both order numerically and both take
+  `sum`, `avg` and the other numeric aggregates. `bucket()` accepts an `int`
+  column: an int may hold epoch milliseconds, and reading it as a time is the
+  query author's decision, not the schema's.
+- `number`, `date`, `datetime` and `tags` join the deprecated kinds (`double`,
+  `int`, `int`, `strings`), and `bool` now points at `strings` instead of
+  `text`. They compile exactly as before. The storage kinds are now `text`,
+  `int`, `double`, `strings` and `doc`.
+- Error texts changed: a numeric aggregate asks for "an 'int' or 'double'
+  column", and bucket() for "an 'int' column holding epoch milliseconds".
+
 ### v0.6.4 — 2026-11-28 — deprecated kinds are listed
 
 - `select`, `bool` and `url` are marked deprecated in favour of `text` plus a

@@ -22,6 +22,11 @@ from .error import SemaError
 from .schema import ColumnKind, Schema
 
 _NUMERIC_FUNCS = frozenset({"sum", "avg", "median", "percentile", "stddev", "variance"})
+# int and double are the storage kinds; number is the deprecated name for a double.
+_SUMMABLE_KINDS = frozenset({ColumnKind.int, ColumnKind.double, ColumnKind.number})
+# An int may hold epoch milliseconds; whether it does is the query author's call.
+# date and datetime are the deprecated names for such an int.
+_BUCKETABLE_KINDS = frozenset({ColumnKind.int, ColumnKind.date, ColumnKind.datetime})
 
 
 class Sema:
@@ -85,9 +90,9 @@ class Sema:
             col = agg.args[0]
             if isinstance(col, FieldAccess):
                 kind = self._col_kind.get(col.field)
-                if kind is not None and kind != ColumnKind.number:
+                if kind is not None and kind not in _SUMMABLE_KINDS:
                     raise SemaError(
-                        f"Aggregate {agg.func!r} requires a 'number' column,"
+                        f"Aggregate {agg.func!r} requires an 'int' or 'double' column,"
                         f" but column {col.field!r} has type {kind.value!r}"
                     )
         if agg.filter_lambda is not None:
@@ -104,9 +109,9 @@ class Sema:
             and isinstance(expr.left, FieldAccess)
         ):
             kind = self._col_kind.get(expr.left.field)
-            if kind is not None and kind not in (ColumnKind.date, ColumnKind.datetime):
+            if kind is not None and kind not in _BUCKETABLE_KINDS:
                 raise SemaError(
-                    f"bucket() requires a 'date' or 'datetime' column,"
+                    f"bucket() requires an 'int' column holding epoch milliseconds,"
                     f" but column {expr.left.field!r} has type {kind.value!r}"
                 )
 
