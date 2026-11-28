@@ -4,6 +4,14 @@ All notable changes to LatticeQL (Python) are documented here.
 
 ---
 
+### v0.6.4 — 2026-11-28 — deprecated kinds are listed
+
+- `select`, `bool` and `url` are marked deprecated in favour of `text` plus a
+  display hint kept by the host. `schema.DEPRECATED_KINDS` and
+  `deprecated_replacement(kind)` expose the list; compilation is unchanged.
+- README section 27 now describes the numeric ordering from 0.6.3 and the
+  deprecated kinds.
+
 ### v0.6.3 — 2026-11-28 — ordering comparisons on number columns are numeric
 
 - `<`, `<=`, `>`, `>=` used to compare the cell text (`row_data->>col`), so

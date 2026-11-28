@@ -122,3 +122,12 @@ def test_cli_bad_schema_file() -> None:
     )
     assert result.returncode == 1
     assert "schema error" in result.stderr
+
+
+def test_deprecated_kinds_name_their_replacement():
+    from lattice_ql.schema import ColumnKind, deprecated_replacement
+
+    for kind in (ColumnKind.select, ColumnKind.bool, ColumnKind.url):
+        assert deprecated_replacement(kind) == "text"
+    for kind in (ColumnKind.text, ColumnKind.number, ColumnKind.date, ColumnKind.tags, ColumnKind.doc):
+        assert deprecated_replacement(kind) is None

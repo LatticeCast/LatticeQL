@@ -21,6 +21,23 @@ class ColumnKind(str, Enum):
     doc = "doc"
 
 
+# Kinds that are only a way to read a more basic stored value, and the kind that
+# replaces each. They still compile exactly as before; the host should stop
+# creating new columns of these kinds and read the cell through a display hint
+# instead. `number`, `date` and `datetime` are on the same path (integer or
+# double storage plus a display hint) but have no replacement kind yet.
+DEPRECATED_KINDS: dict[ColumnKind, str] = {
+    ColumnKind.select: "text",
+    ColumnKind.bool: "text",
+    ColumnKind.url: "text",
+}
+
+
+def deprecated_replacement(kind: ColumnKind) -> str | None:
+    """The kind to use instead of a deprecated one, or None when it is not deprecated."""
+    return DEPRECATED_KINDS.get(kind)
+
+
 @dataclass
 class ColumnMeta:
     id: str

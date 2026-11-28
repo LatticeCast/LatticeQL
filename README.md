@@ -1352,11 +1352,13 @@ Reading top-to-bottom: **which table → join? → filter → group → measure 
 | `select` | `@> {x:V}` | — | OR-of-`@>` | — | `?` |
 | `text` | `@> {x:V}` | — | OR-of-`@>` | seq scan / trigram | `?` |
 | `tags` (array) | (use `V in r.x`) | — | (use `V in r.x`) | — | `?` |
-| `number` | `@> {x:V}` exact / `(::numeric)=V` | `(::numeric) <=>` | `(::numeric) IN (...)` | — | `?` |
-| `date` (UTC `timestamptz`) | `@> {x:V}` / `(::timestamptz)=V` | `(::timestamptz) <=>` | — | — | `?` |
+| `number` | `@> {x:V}` exact / `(::numeric)=V` | numeric (cell read as `numeric`; empty / non-numeric → NULL) | `(::numeric) IN (...)` | — | `?` |
+| `date` (UTC epoch ms) | `@> {x:V}` | numeric on the epoch value | — | — | `?` |
 | `bool` | `@> {x:V}` | — | — | — | `?` |
 | `url` | `@> {x:V}` | — | — | seq scan | `?` |
 | `doc` | (not queryable — content lives in MinIO) | — | — | — | — |
+
+**Deprecated kinds.** `select`, `bool` and `url` are only a way to read a stored string, so they are deprecated in favour of `text` plus a display hint kept by the host (`lattice_ql.schema.DEPRECATED_KINDS`, `deprecated_replacement()`). They compile exactly as before. `number`, `date` and `datetime` are on the same path (integer or double storage plus a display hint) but have no replacement kind yet.
 
 **Rule:** when the value is a JSON literal (string / number / bool / null), prefer `@>` containment to hit the GIN index. Only fall back to `->>` + cast when range comparison or arithmetic is required.
 
