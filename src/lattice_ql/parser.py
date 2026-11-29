@@ -140,6 +140,10 @@ class Parser:
 
     def _parse_table_stage(self) -> TableStage:
         token = self._peek()
+        if token.kind == TT.RPAREN:
+            return TableStage()
+        if token.kind == TT.LPAREN:
+            return TableStage(selector=self._parse_lambda())
         if token.kind not in (TT.STRING, TT.IDENT):
             raise ParseError(f"Expected table name at pos {token.pos}")
         self._advance()

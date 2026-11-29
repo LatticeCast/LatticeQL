@@ -3,9 +3,10 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Union
 
-from .ast import Query, VarRefStage
+from .ast import Query, TableStage, VarRefStage
 from .codegen import Codegen, CompiledQuery
 from .error import ParseError
+from .multi import compile_tables
 from .parser import parse_program
 from .resolver import Resolver
 from .schema import Schema, load_schema
@@ -31,6 +32,9 @@ def compile(lql: str, schema: Union[dict, str, Path, Schema]) -> CompiledQuery:
     prog = parse_program(lql)
     bindings = {b.name: b.query for b in prog.bindings}
     query = _expand_bindings(prog.query, bindings)
+    first = query.stages[0] if query.stages else None
+    if isinstance(first, TableStage) and first.name is None:
+        return CompiledQuery(sql=compile_tables(query, schema), params={})
     resolved = Resolver(schema).resolve(query)
     checked = Sema(schema).transform(resolved)
     return CompiledQuery(sql=Codegen(schema).generate(checked), params={})

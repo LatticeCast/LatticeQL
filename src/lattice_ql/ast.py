@@ -14,7 +14,11 @@ Stage = Any  # refined in parser
 
 @dataclass
 class TableStage:
-    name: str
+    """``table("a")`` names one table. Without a name it is every table the
+    selector accepts, and every table of the workspace without a selector."""
+
+    name: str | None = None
+    selector: Lambda | None = None
 
 
 @dataclass

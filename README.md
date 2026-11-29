@@ -77,7 +77,7 @@ Compiles to:
 
 ```sql
 FROM (
-  SELECT row_id, row_data
+  SELECT table_id, row_id, row_data, created_by, updated_by, created_at, updated_at
   FROM rows
   WHERE table_id = (
     SELECT table_id FROM tables
@@ -92,6 +92,28 @@ compiler inlines that name as a literal and emits the workspace-scoped lookup,
 so the database uses its numeric result for `rows.table_id`. Only
 `:workspace_id` is supplied by the host at execution time: the table a query
 reads is fixed by its own text and cannot be retargeted by the caller.
+
+### 1.1b Several tables in one query
+
+```latticeql
+table()                                       // every table of the workspace
+table((t)->{"status" in t.columns})           // the tables the condition accepts
+table((t)->{t.name in @["Tasks","Bugs"]})
+```
+
+The tables are chosen while compiling. The condition may use `t.name`, `t.columns`
+and `==`, `!=`, `in`, `&&`, `||`, `!`. There is no limit on how many are chosen.
+
+- Columns are matched by name; each table uses its own `column_id`.
+- A table without a column the query reads has null there. A column that no chosen
+  table has is an error, and so is one whose type differs between them.
+- `r._table` is the table name, for filtering and grouping.
+- A row query returns whole rows, the same shape as for one table; `table_id`
+  tells them apart (`row_id` is unique only within a table).
+- No table accepted: an empty result.
+
+The SQL is one statement: a `UNION ALL` with a branch per table, filtering inside
+the branch.
 
 ### 1.2 Column references — by name in source, by id in row_data
 
@@ -145,7 +167,7 @@ Compiles to:
 ```sql
 SELECT COUNT(*) AS measure
 FROM (
-  SELECT row_id, row_data
+  SELECT table_id, row_id, row_data, created_by, updated_by, created_at, updated_at
   FROM rows
   WHERE table_id = (
     SELECT table_id FROM tables
@@ -183,7 +205,7 @@ Compiles to:
 ```sql
 SELECT COUNT(*) AS measure
 FROM (
-  SELECT row_id, row_data
+  SELECT table_id, row_id, row_data, created_by, updated_by, created_at, updated_at
   FROM rows
   WHERE table_id = (
     SELECT table_id FROM tables
@@ -219,7 +241,7 @@ Compiles to:
 SELECT row_data->>'<priority>' AS dim_0,
        COUNT(*)                AS measure
 FROM (
-  SELECT row_id, row_data
+  SELECT table_id, row_id, row_data, created_by, updated_by, created_at, updated_at
   FROM rows
   WHERE table_id = (
     SELECT table_id FROM tables
@@ -284,7 +306,7 @@ SELECT row_data->>'<priority>'                                            AS dim
        PERCENTILE_CONT(0.5)  WITHIN GROUP (ORDER BY (...)::numeric)       AS median,
        PERCENTILE_CONT(0.95) WITHIN GROUP (ORDER BY (...)::numeric)       AS p95
 FROM (
-  SELECT row_id, row_data
+  SELECT table_id, row_id, row_data, created_by, updated_by, created_at, updated_at
   FROM rows
   WHERE table_id = (
     SELECT table_id FROM tables

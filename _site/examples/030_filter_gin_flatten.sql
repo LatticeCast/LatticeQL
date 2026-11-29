@@ -1,6 +1,6 @@
 SELECT COUNT(*) AS measure
 FROM (
-  SELECT row_id, row_data, created_at, updated_at
+  SELECT table_id, row_id, row_data, created_by, updated_by, created_at, updated_at
   FROM rows
   WHERE table_id = (
     SELECT table_id FROM tables

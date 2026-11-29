@@ -97,6 +97,9 @@ class Schema:
             raise SchemaError(f"Invalid JSON: {exc}") from exc
         return cls.from_dict(data)
 
+    def tables(self) -> dict[str, TableMeta]:
+        return self._tables
+
     def lookup_column(self, table_name: str, col_name: str) -> ColumnMeta | None:
         table = self._tables.get(table_name)
         if table is None:

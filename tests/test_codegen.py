@@ -67,7 +67,7 @@ def test_count_all():
     expected = (
         "SELECT COUNT(*) AS measure\n"
         "FROM (\n"
-        "  SELECT row_id, row_data, created_at, updated_at\n"
+        "  SELECT table_id, row_id, row_data, created_by, updated_by, created_at, updated_at\n"
         "  FROM rows\n"
         "  WHERE table_id = (\n"
         "    SELECT table_id FROM tables\n"
@@ -508,9 +508,9 @@ def test_row_list_can_sort_by_a_row_timestamp():
         LimitStage(n=20),
     )
     sql = _cg(q)
-    assert "SELECT row_id, row_data, created_at, updated_at" in sql
+    assert "SELECT table_id, row_id, row_data, created_by, updated_by, created_at, updated_at" in sql
     assert "ORDER BY updated_at DESC" in sql
-    assert sql.startswith("SELECT row_id,\n       row_data\n")
+    assert sql.startswith("SELECT table_id,\n       row_id,\n       row_data,\n")
 
 
 def test_sort_multiple_keys():
@@ -671,7 +671,7 @@ def test_no_aggregate_no_group_returns_only_row_id_and_data():
         FilterStage(_lam(GinContainment([("col-status", "todo")]))),
     )
     sql = _cg(q)
-    assert "SELECT row_id,\n       row_data" in sql
+    assert "SELECT table_id,\n       row_id,\n       row_data" in sql
     assert "SELECT *" not in sql
 
 

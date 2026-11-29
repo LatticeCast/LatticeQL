@@ -4,6 +4,14 @@ All notable changes to LatticeQL (Python) are documented here.
 
 ---
 
+### v0.7.0 — 2026-11-29 — several tables in one query, whole rows
+
+- `table()` queries every table of the workspace and `table((t)->{...})` those the
+  condition accepts (README 1.1b).
+- **Breaking:** a row query returns the whole row (`table_id`, `row_id`, `row_data`,
+  `created_by`, `updated_by`, `created_at`, `updated_at`), not just `row_id` and
+  `row_data`. Aggregates are unchanged.
+
 ### v0.6.6 — 2026-11-28 — filters, sorting and grouping on number and strings columns
 
 - Fixed: `==`, `!=` and `in @[...]` on `int` and `double` columns failed in

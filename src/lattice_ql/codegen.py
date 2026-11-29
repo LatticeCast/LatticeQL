@@ -45,7 +45,7 @@ class CompiledQuery:
     params: dict[str, str]
 
 
-def _sql_literal(value: str) -> str:
+def sql_literal(value: str) -> str:
     """A single-quoted SQL literal, with quotes doubled.
 
     Table names may not contain a dot (V67) but nothing stops a quote, and this
@@ -66,12 +66,33 @@ def _sql_identifier(value: str) -> str:
 
 _ORDERING_OPS = frozenset({"<", "<=", ">", ">="})
 
+# A row query returns the whole stored row.
+ROW_COLUMNS = (
+    "table_id", "row_id", "row_data", "created_by", "updated_by", "created_at", "updated_at",
+)
+
+
+def table_rows(table_name: str) -> str:
+    """FROM and WHERE for one table of the caller's workspace.
+
+    The table name is in the query text already, so it is inlined as a literal;
+    the only value the host still supplies is the workspace the caller may read.
+    """
+    return (
+        "  FROM rows\n"
+        "  WHERE table_id = (\n"
+        "    SELECT table_id FROM tables\n"
+        "    WHERE workspace_id = CAST(:workspace_id AS uuid)\n"
+        f"      AND table_name = {sql_literal(table_name)}\n"
+        "  )"
+    )
+
 
 class Codegen:
-    def __init__(self, schema: Schema) -> None:
+    def __init__(self, schema: Schema, params: list[str] | None = None) -> None:
         self._schema = schema
         self._virtual_cols: dict[str, object] = {}
-        self._param_names: list[str] = []
+        self._param_names: list[str] = [] if params is None else params
         # Output alias -> the SQL it stands for. HAVING cannot name a SELECT
         # alias in PostgreSQL, so an LQL `g.measure` / `g.dim_0` reference is
         # rewritten to the expression behind it.
@@ -80,7 +101,30 @@ class Codegen:
         # tell a numeric column from a text one.
         self._col_kind: dict[str, ColumnKind] = {}
 
-    def generate(self, query: Query) -> str:
+    def conditions(self, query: Query) -> list[str]:
+        """The WHERE conditions of a query that only filters (and names columns)."""
+        self._use_table(query.stages[0].name)
+        found = []
+        for stage in query.stages[1:]:
+            if isinstance(stage, WithColumnStage):
+                self._virtual_cols[stage.name] = stage.lambda_.body
+            else:
+                found.append(self._filter_cond(stage.lambda_))
+        return found
+
+    def _use_table(self, table_name: str) -> None:
+        table_meta = self._schema.lookup_table(table_name)
+        if table_meta is None:
+            # The resolver rejects an unknown table before codegen runs, so
+            # this is a guard against a caller wiring the stages by hand.
+            raise CodegenError(f"Unknown table: {table_name!r}")
+        self._col_kind = {col.id: col.kind for col in table_meta.columns.values()}
+
+    def generate(
+        self, query: Query, source: str | None = None, row_list: list[str] | None = None
+    ) -> str:
+        """SQL for `query`. `source` and `row_list` replace the one-table FROM
+        clause and row projection."""
         self._alias_sql = {}
         table_stage: TableStage = query.stages[0]  # type: ignore[assignment]
         rest = query.stages[1:]
@@ -117,13 +161,7 @@ class Codegen:
             else:
                 raise CodegenError(f"Unknown stage: {type(stage)}")
 
-        table_name = table_stage.name
-        table_meta = self._schema.lookup_table(table_name)
-        if table_meta is None:
-            # The resolver rejects an unknown table before codegen runs, so
-            # this is a guard against a caller wiring the stages by hand.
-            raise CodegenError(f"Unknown table: {table_name!r}")
-        self._col_kind = {col.id: col.kind for col in table_meta.columns.values()}
+        self._use_table(table_stage.name)
         parts: list[str] = []
 
         # SELECT — raw-field dims get 2 spaces before AS, expression dims get 1;
@@ -145,10 +183,7 @@ class Codegen:
                 select_parts.append(f"{agg_sql} AS measure")
                 self._alias_sql["measure"] = agg_sql
         elif not select_parts:
-            # A row-list query exposes only the table-scoped row identity and
-            # its JSONB cells. Table identity, timestamps, and ownership stay
-            # internal metadata.
-            select_parts.extend(["row_id", "row_data"])
+            select_parts.extend(row_list or ROW_COLUMNS)
 
         indent = " " * 7  # len("SELECT ")
         if len(select_parts) == 1:
@@ -160,20 +195,11 @@ class Codegen:
             lines.append(f"{indent}{select_parts[-1]}")
             parts.append("\n".join(lines))
 
-        # Physical rows are never exposed as ``SELECT *``. The table name is in
-        # the query text already, so it is inlined as a literal; the only value
-        # the host still supplies is the workspace the caller may read. The
-        # subquery keeps the row timestamps so a row-list can sort by them; the
-        # outer projection still exposes only row_id and row_data.
         parts.append(
-            "FROM (\n"
-            "  SELECT row_id, row_data, created_at, updated_at\n"
-            "  FROM rows\n"
-            "  WHERE table_id = (\n"
-            "    SELECT table_id FROM tables\n"
-            "    WHERE workspace_id = CAST(:workspace_id AS uuid)\n"
-            f"      AND table_name = {_sql_literal(table_name)}\n"
-            "  )\n"
+            source
+            or "FROM (\n"
+            f"  SELECT {', '.join(ROW_COLUMNS)}\n"
+            f"{table_rows(table_stage.name)}\n"
             ") AS source_rows"
         )
 
@@ -277,16 +303,16 @@ class Codegen:
             ids = [cid for cid, _ in pairs]
             if len(ids) != len(set(ids)):
                 checks = [
-                    f"row_data @> {_sql_literal(json.dumps({cid: val}, ensure_ascii=False, separators=(',', ':')))}::jsonb"
+                    f"row_data @> {sql_literal(json.dumps({cid: val}, ensure_ascii=False, separators=(',', ':')))}::jsonb"
                     for cid, val in pairs
                 ]
                 return "(" + " AND ".join(checks) + ")"
             body = json.dumps(dict(pairs), ensure_ascii=False, separators=(",", ":"))
-            return f"row_data @> {_sql_literal(body)}::jsonb"
+            return f"row_data @> {sql_literal(body)}::jsonb"
         if isinstance(expr, BinOp):
             if expr.op == "==" and isinstance(expr.left, FieldAccess):
                 if isinstance(expr.right, ParamExpr):
-                    cid = _sql_literal(expr.left.field)
+                    cid = sql_literal(expr.left.field)
                     param_sql = self._expr_sql(expr.right)
                     return f"(row_data->>{cid} ) = ({param_sql})"
             if expr.op in ("==", "!=") and (
@@ -295,8 +321,8 @@ class Codegen:
                 return self._numeric_comparison_sql(expr)
             if expr.op == "!=" and isinstance(expr.left, FieldAccess):
                 if isinstance(expr.right, Literal) and isinstance(expr.right.value, str):
-                    cid = _sql_literal(expr.left.field)
-                    val = _sql_literal(expr.right.value)
+                    cid = sql_literal(expr.left.field)
+                    val = sql_literal(expr.right.value)
                     return f"(row_data->>{cid} ) != ({val})"
             if expr.op == "&&":
                 return f"({self._where_sql(expr.left)} AND {self._where_sql(expr.right)})"
@@ -313,7 +339,7 @@ class Codegen:
             if self._is_numeric_column(expr.expr):
                 items = ", ".join(self._numeric_operand(item) for item in expr.items)
                 return f"{self._numeric_operand(expr.expr)} IN ({items})"
-            cid = _sql_literal(expr.expr.field)
+            cid = sql_literal(expr.expr.field)
             items_sql = ", ".join(self._expr_sql(item) for item in expr.items)
             return f"row_data->>{cid}  IN ({items_sql})"
         return self._expr_sql(expr)
@@ -326,7 +352,7 @@ class Codegen:
         if isinstance(expr, FieldAccess):
             if expr.field in self._virtual_cols:
                 return self._expr_sql(self._virtual_cols[expr.field])
-            return f"row_data->>{_sql_literal(expr.field)}"
+            return f"row_data->>{sql_literal(expr.field)}"
         if isinstance(expr, ParamExpr):
             if expr.name not in self._param_names:
                 self._param_names.append(expr.name)
@@ -340,7 +366,7 @@ class Codegen:
                 return "TRUE" if v else "FALSE"
             if isinstance(v, (int, float)):
                 return str(v)
-            return _sql_literal(str(v))
+            return sql_literal(str(v))
         if isinstance(expr, BinOp):
             if expr.op in _ORDERING_OPS:
                 return f"({self._ordering_sql(expr)})"
@@ -367,7 +393,7 @@ class Codegen:
             # not ISO timestamp strings. Convert milliseconds to a timestamptz
             # before choosing a UTC calendar bucket.
             return (
-                f"date_trunc({_sql_literal(unit)}, "
+                f"date_trunc({sql_literal(unit)}, "
                 f"to_timestamp(({inner})::double precision / 1000.0) AT TIME ZONE 'UTC')"
             )
         raise CodegenError(f"Cannot pipe into {expr.right!r}")
